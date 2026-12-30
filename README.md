@@ -13,6 +13,8 @@ explicit pinned verification-runtime dependency. The
 [0.1 installed receipt](docs/results/2026/11-10/installed-package.json) is
 historical; acceptance for this extraction is recorded separately in Lab.
 
+[2027 implementation plan and acceptance tests](docs/roadmap/2027.md)
+
 ## Independent use
 
 From this repository:
