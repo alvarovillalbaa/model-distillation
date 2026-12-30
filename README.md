@@ -39,7 +39,7 @@ Outside this component: Teacher inference, a training engine, a general evaluati
 
 Use independently, or register a pinned version in [Lab](https://github.com/alvarovillalbaa/lab). A dependency on Lab is never required. Libraries connect through declared dependencies or explicit artifact/job interfaces.
 
-[Specification and next work](docs/specs/README.md) · [Extraction provenance](docs/sources/lab-provenance.json)
+[Specification and next work](docs/specs/README.md) · [Extraction provenance](docs/provenance/lab-provenance.json)
 
 MIT applies to the code and authored documentation in this repository. External datasets, model weights, provider services, and third-party projects retain their own terms.
 
@@ -48,3 +48,5 @@ The demo uses authored fixture responses and makes no model call.
 rights. Pair construction requires eligible responses and a result bound to
 the task ID, original chosen-response bytes and expected-reference bytes.
 It does not independently authenticate the verifier or establish its correctness.
+
+[References](REFERENCES.md) · [Sources](SOURCES.md) · [Evidence limits](GAPS.md)
