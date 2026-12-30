@@ -18,6 +18,11 @@ class DistillationTests(unittest.TestCase):
         pair = build_preference_pair(self.task, self.chosen, self.rejected, self.result)
         self.assertEqual((pair.chosen, pair.rejected), ("4", "5"))
 
+    def test_identical_responses_do_not_form_a_preference_even_with_two_teachers(self):
+        repeated = replace(self.rejected, response=self.chosen.response)
+        with self.assertRaisesRegex(ValueError, "distinct response bytes"):
+            build_preference_pair(self.task, self.chosen, repeated, self.result)
+
     def test_correct_but_ineligible_responses_still_fail_pair_policy(self):
         self.assertTrue(self.result.accepted)
         for chosen, rejected in ((replace(self.chosen, allowed_for_distillation=False), self.rejected),

@@ -1,0 +1,710 @@
+diff --git a/examples/bound_request.py b/examples/bound_request.py
+new file mode 100644
+--- /dev/null
++++ b/examples/bound_request.py
+@@ -0,0 +1,28 @@
++"""Create a synthetic request; verification and acceptance are separate operations."""
++
++import argparse
++import time
++import uuid
++
++from model_distillation import Task, TeacherResponse
++from model_distillation.bound import canonical_json, create_verification_request
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--issued-at", type=int, default=None)
++    parser.add_argument("--request-id", default=None)
++    args = parser.parse_args(argv)
++    issued = int(time.time()) if args.issued_at is None else args.issued_at
++    task = Task("demo-math-1", "math", "2+2?", 0.1, "4")
++    chosen = TeacherResponse("demo-math-1", "authored-teacher", " 4\n", "MIT", True)
++    request = create_verification_request(
++        task, chosen, request_id=args.request_id or uuid.uuid4().hex,
++        issued_at=issued, expires_at=issued + 60, normalization="strip",
++    )
++    print(canonical_json(request))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/src/model_distillation/bound.py b/src/model_distillation/bound.py
+new file mode 100644
+--- /dev/null
++++ b/src/model_distillation/bound.py
+@@ -0,0 +1,374 @@
++"""Strict, context-bound preference acceptance over portable JSON evidence.
++
++This consumer imports no new verifier API. Evidence is an unsigned assertion:
++hashes and time checks do not authenticate execution or provide durable replay
++protection. The caller owns the policy, clock and pending-request registry.
++"""
++
++import argparse
++from dataclasses import dataclass
++import hashlib
++import json
++import math
++import os
++from pathlib import Path
++import re
++import tempfile
++import time
++
++from .distillation import Task, TeacherResponse
++
++
++CHECKER = "exact_match/v2"
++MAX_REQUEST_BYTES = 65536
++MAX_BATCH_BYTES = 32 * 1024 * 1024
++MAX_EXAMPLES = 128
++TASK_KEYS = {"task_id", "domain", "prompt", "difficulty", "expected_answer"}
++RESPONSE_KEYS = {"task_id", "teacher_id", "response", "license", "allowed_for_distillation"}
++REQUEST_KEYS = {"schema", "request_id", "issued_at", "expires_at", "task", "candidate",
++                "reference", "checker", "configuration"}
++EVIDENCE_KEYS = {"schema", "request_id", "request_sha256", "task_sha256", "candidate_sha256",
++                 "reference_sha256", "checker", "configuration_sha256", "completed_at", "accepted", "reason"}
++POLICY_KEYS = {"schema", "expected_checker", "normalization", "max_age_seconds", "max_request_lifetime_seconds"}
++
++
++def _text(value, name, *, nonempty=False):
++    if type(value) is not str:
++        raise ValueError(f"{name} must be a native UTF-8 string")
++    try:
++        value.encode("utf-8")
++    except UnicodeEncodeError as exc:
++        raise ValueError(f"{name} must be a native UTF-8 string") from exc
++    if nonempty and not value.strip():
++        raise ValueError(f"{name} must be nonempty")
++    return value
++
++
++def _owned(value, ancestors=None, depth=0):
++    if depth > 64:
++        raise ValueError("JSON nesting exceeds the consumer's bounded depth")
++    kind = type(value)
++    if value is None or kind in (bool, int):
++        return value
++    if kind is str:
++        return _text(value, "JSON string")
++    if kind is float:
++        if not math.isfinite(value):
++            raise ValueError("JSON numbers must be finite")
++        return value
++    if kind not in (list, dict):
++        raise ValueError("Only native JSON values are accepted")
++    ancestors = set() if ancestors is None else ancestors
++    if id(value) in ancestors:
++        raise ValueError("Cyclic JSON values are invalid")
++    ancestors.add(id(value))
++    try:
++        if kind is list:
++            return [_owned(item, ancestors, depth + 1) for item in value]
++        return {_text(key, "JSON object key"): _owned(item, ancestors, depth + 1)
++                for key, item in value.items()}
++    finally:
++        ancestors.remove(id(value))
++
++
++def canonical_json(value):
++    """Independent implementation of the versioned native-JSON wire encoding."""
++    try:
++        return json.dumps(_owned(value), sort_keys=True, separators=(",", ":"),
++                          ensure_ascii=False, allow_nan=False)
++    except (OverflowError, RecursionError) as exc:
++        raise ValueError("JSON value exceeds the supported representation") from exc
++
++
++def json_sha256(value):
++    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
++
++
++def _raw_sha256(value):
++    return hashlib.sha256(_text(value, "hash input").encode("utf-8")).hexdigest()
++
++
++def _bounded_owned(value, limit=MAX_REQUEST_BYTES):
++    serialized = canonical_json(value)
++    if len(serialized.encode("utf-8")) > limit:
++        raise ValueError("Record exceeds its canonical UTF-8 byte limit")
++    return json.loads(serialized)
++
++
++def _unique_object(items):
++    result = {}
++    for key, value in items:
++        if key in result:
++            raise ValueError("Duplicate JSON object keys are invalid")
++        result[key] = value
++    return result
++
++
++def _reject_constant(_value):
++    raise ValueError("Nonfinite JSON constants are invalid")
++
++
++def read_json(text, *, max_bytes=MAX_BATCH_BYTES):
++    """Reject duplicate keys, nonfinite numbers and non-native/deep JSON."""
++    _text(text, "JSON transport")
++    if len(text.encode("utf-8")) > max_bytes:
++        raise ValueError("JSON transport exceeds its byte limit")
++    try:
++        value = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
++        return _bounded_owned(value, max_bytes)
++    except (RecursionError, OverflowError) as exc:
++        raise ValueError("Invalid bounded JSON transport") from exc
++
++
++def _keys(value, expected, name):
++    if type(value) is not dict or set(value) != expected:
++        raise ValueError(f"{name} has missing or unknown fields")
++
++
++def _integer(value, name, *, positive=False):
++    if type(value) is not int or value < (1 if positive else 0):
++        raise ValueError(f"{name} must be a native {'positive' if positive else 'nonnegative'} integer")
++    return value
++
++
++def _normalization(value):
++    if type(value) is not str or value not in ("strip", "identity"):
++        raise ValueError("normalization must be 'strip' or 'identity'")
++    return value
++
++
++@dataclass(frozen=True)
++class BoundPolicy:
++    expected_checker: str = CHECKER
++    normalization: str = "strip"
++    max_age_seconds: int = 300
++    max_request_lifetime_seconds: int = 600
++
++    def __post_init__(self):
++        if type(self.expected_checker) is not str or self.expected_checker != CHECKER:
++            raise ValueError("This consumer supports exact_match/v2 only")
++        _normalization(self.normalization)
++        _integer(self.max_age_seconds, "max_age_seconds")
++        _integer(self.max_request_lifetime_seconds, "max_request_lifetime_seconds", positive=True)
++
++
++def policy_from_record(record):
++    record = _bounded_owned(record)
++    _keys(record, POLICY_KEYS, "trusted policy")
++    if record["schema"] != "bound-verification-policy/v1":
++        raise ValueError("Unsupported trusted policy schema")
++    return BoundPolicy(**{key: record[key] for key in POLICY_KEYS if key != "schema"})
++
++
++def _task_record(task):
++    if type(task) is not Task:
++        raise ValueError("task must be the declared Task type")
++    difficulty = task.difficulty
++    if type(difficulty) not in (int, float):
++        raise ValueError("Task difficulty must be a finite number, not bool")
++    try:
++        difficulty = float(difficulty)
++    except OverflowError as exc:
++        raise ValueError("Task difficulty is outside finite float range") from exc
++    if not math.isfinite(difficulty):
++        raise ValueError("Task difficulty must be finite")
++    reference = task.expected_answer
++    if reference is not None:
++        _text(reference, "expected_answer")
++    return {"task_id": _text(task.task_id, "task_id", nonempty=True),
++            "domain": _text(task.domain, "domain"), "prompt": _text(task.prompt, "prompt"),
++            "difficulty": difficulty, "expected_answer": reference}
++
++
++def _response_record(response):
++    if type(response) is not TeacherResponse:
++        raise ValueError("response must be the declared TeacherResponse type")
++    if type(response.allowed_for_distillation) is not bool:
++        raise ValueError("Teacher eligibility must be a strict boolean")
++    result = {"task_id": _text(response.task_id, "response task_id", nonempty=True),
++              "teacher_id": _text(response.teacher_id, "teacher_id", nonempty=True),
++              "response": _text(response.response, "response"),
++              "license": _text(response.license, "license"),
++              "allowed_for_distillation": response.allowed_for_distillation}
++    return _bounded_owned(result)
++
++
++def _request_id(value):
++    _text(value, "request_id", nonempty=True)
++    if len(value.encode("utf-8")) > 256:
++        raise ValueError("request_id exceeds 256 UTF-8 bytes")
++    return value
++
++
++def create_verification_request(task, chosen, *, request_id, issued_at, expires_at, normalization):
++    task_record = _task_record(task)
++    chosen_record = _response_record(chosen)
++    if chosen_record["task_id"] != task_record["task_id"]:
++        raise ValueError("Chosen response must belong to the task")
++    _integer(issued_at, "issued_at")
++    _integer(expires_at, "expires_at")
++    if expires_at <= issued_at:
++        raise ValueError("expires_at must be after issued_at")
++    return _bounded_owned({
++        "schema": "verification-request/v1", "request_id": _request_id(request_id),
++        "issued_at": issued_at, "expires_at": expires_at, "task": task_record,
++        "candidate": chosen_record["response"], "reference": task_record["expected_answer"],
++        "checker": CHECKER, "configuration": {"normalization": _normalization(normalization)},
++    })
++
++
++def _validate_request(request):
++    request = _bounded_owned(request)
++    _keys(request, REQUEST_KEYS, "verification request")
++    if request["schema"] != "verification-request/v1" or request["checker"] != CHECKER:
++        raise ValueError("Unsupported request schema or checker")
++    _request_id(request["request_id"])
++    _integer(request["issued_at"], "issued_at")
++    _integer(request["expires_at"], "expires_at")
++    if request["expires_at"] <= request["issued_at"]:
++        raise ValueError("Invalid request lifetime")
++    _keys(request["task"], TASK_KEYS, "request task")
++    _task_record(Task(**request["task"]))
++    _text(request["candidate"], "candidate")
++    if request["reference"] is not None:
++        _text(request["reference"], "reference")
++    _keys(request["configuration"], {"normalization"}, "request configuration")
++    _normalization(request["configuration"]["normalization"])
++    return request
++
++
++def _validate_evidence(evidence):
++    evidence = _bounded_owned(evidence)
++    _keys(evidence, EVIDENCE_KEYS, "verification evidence")
++    if evidence["schema"] != "verification-evidence/v1":
++        raise ValueError("Unsupported evidence schema")
++    _request_id(evidence["request_id"])
++    _text(evidence["checker"], "evidence checker")
++    _text(evidence["reason"], "evidence reason")
++    _integer(evidence["completed_at"], "completed_at")
++    if type(evidence["accepted"]) is not bool:
++        raise ValueError("Evidence accepted must be a strict boolean")
++    for name in ("request_sha256", "task_sha256", "candidate_sha256", "reference_sha256", "configuration_sha256"):
++        value = evidence[name]
++        if name == "reference_sha256" and value is None:
++            continue
++        if type(value) is not str or re.fullmatch("[0-9a-f]{64}", value) is None:
++            raise ValueError(f"{name} must be a lowercase SHA-256 digest")
++    return evidence
++
++
++def build_bound_preference_pair(task, chosen, rejected, request, evidence, *, policy, now):
++    """Accept only an exact pending context under a separately supplied policy."""
++    if type(policy) is not BoundPolicy:
++        raise ValueError("Provide a separate trusted BoundPolicy")
++    _integer(now, "trusted now")
++    task_record = _task_record(task)
++    chosen_record, rejected_record = _response_record(chosen), _response_record(rejected)
++    if any(row["task_id"] != task_record["task_id"] for row in (chosen_record, rejected_record)):
++        raise ValueError("Both responses must belong to the current task")
++    if not all(row["allowed_for_distillation"] is True for row in (chosen_record, rejected_record)):
++        raise ValueError("Both teacher responses must be eligible for distillation")
++    request, evidence = _validate_request(request), _validate_evidence(evidence)
++    expected_request = create_verification_request(
++        task, chosen, request_id=request["request_id"], issued_at=request["issued_at"],
++        expires_at=request["expires_at"], normalization=policy.normalization,
++    )
++    if canonical_json(request) != canonical_json(expected_request):
++        raise ValueError("Pending request differs from the full current task, response or trusted configuration")
++    if task_record["expected_answer"] is None:
++        raise ValueError("A verified preference requires an explicit reference")
++    expected = {"request_id": request["request_id"], "request_sha256": json_sha256(request),
++                "task_sha256": json_sha256(task_record), "candidate_sha256": _raw_sha256(chosen_record["response"]),
++                "reference_sha256": _raw_sha256(task_record["expected_answer"]),
++                "checker": policy.expected_checker, "configuration_sha256": json_sha256(request["configuration"])}
++    if any(evidence[name] != value for name, value in expected.items()):
++        raise ValueError("Evidence does not bind the pending request and current verification context")
++    issued, completed, expires = request["issued_at"], evidence["completed_at"], request["expires_at"]
++    if not issued <= completed <= now <= expires:
++        raise ValueError("Evidence or trusted now is outside the pending request window")
++    if now - completed > policy.max_age_seconds:
++        raise ValueError("Verification evidence is stale under the trusted policy")
++    if expires - issued > policy.max_request_lifetime_seconds:
++        raise ValueError("Request lifetime exceeds the trusted policy")
++    if evidence["accepted"] is not True:
++        raise ValueError("Verification evidence must be accepted before constructing a pair")
++    return {"schema": "bound-preference/v1", "task_id": task_record["task_id"],
++            "chosen": chosen_record["response"], "rejected": rejected_record["response"],
++            "source": f"{chosen_record['teacher_id']}_over_{rejected_record['teacher_id']}",
++            **expected, "evidence_sha256": json_sha256(evidence), "issued_at": issued,
++            "verified_at": completed, "accepted_at": now}
++
++
++def accept_batch(examples, *, policy, now):
++    """Validate the complete batch; request-digest replay rejection is batch-local."""
++    if type(examples) is not list or not 1 <= len(examples) <= MAX_EXAMPLES:
++        raise ValueError("A batch must contain 1..128 examples")
++    pairs, seen = [], set()
++    for example in examples:
++        example = _bounded_owned(example, MAX_BATCH_BYTES)
++        _keys(example, {"task", "chosen", "rejected", "request", "evidence"}, "batch example")
++        _keys(example["task"], TASK_KEYS, "current task")
++        for field in ("chosen", "rejected"):
++            _keys(example[field], RESPONSE_KEYS, field)
++        pair = build_bound_preference_pair(
++            Task(**example["task"]), TeacherResponse(**example["chosen"]),
++            TeacherResponse(**example["rejected"]), example["request"], example["evidence"],
++            policy=policy, now=now,
++        )
++        if pair["request_sha256"] in seen:
++            raise ValueError("A verification request cannot be accepted twice in one batch")
++        seen.add(pair["request_sha256"])
++        pairs.append(pair)
++    return pairs
++
++
++def _read_file(path, limit):
++    with Path(path).open("rb") as handle:
++        payload = handle.read(limit + 1)
++    if len(payload) > limit:
++        raise ValueError("Input file exceeds its bounded transport size")
++    return read_json(payload.decode("utf-8"), max_bytes=limit)
++
++
++def _write_new_jsonl(output, pairs):
++    output = Path(output)
++    temporary = None
++    try:
++        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=output.parent,
++                                         prefix=".bound-preference-", suffix=".tmp", delete=False) as handle:
++            temporary = Path(handle.name)
++            for pair in pairs:
++                handle.write(canonical_json(pair) + "\n")
++            handle.flush()
++            os.fsync(handle.fileno())
++        # Atomic no-clobber publication on the same filesystem; never replace.
++        os.link(temporary, output)
++    finally:
++        if temporary is not None:
++            temporary.unlink(missing_ok=True)
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--input", type=Path, required=True)
++    parser.add_argument("--policy", type=Path, required=True, help="Separate caller-trusted policy JSON")
++    parser.add_argument("--output", type=Path, required=True, help="New JSONL dataset path")
++    parser.add_argument("--now", type=int, help="Caller-trusted Unix seconds; defaults to the local clock")
++    args = parser.parse_args(argv)
++    try:
++        policy = policy_from_record(_read_file(args.policy, MAX_REQUEST_BYTES))
++        batch = _read_file(args.input, MAX_BATCH_BYTES)
++        _keys(batch, {"schema", "examples"}, "preference batch")
++        if batch["schema"] != "bound-preference-batch/v1":
++            raise ValueError("Unsupported preference batch schema")
++        pairs = accept_batch(batch["examples"], policy=policy,
++                             now=int(time.time()) if args.now is None else args.now)
++        _write_new_jsonl(args.output, pairs)
++    except (OSError, ValueError, TypeError, KeyError, UnicodeError) as exc:
++        parser.error(str(exc))
++    print(json.dumps({"schema": "bound-preference-acceptance/v1", "accepted_pairs": len(pairs)}, sort_keys=True))
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tests/test_bound.py b/tests/test_bound.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_bound.py
+@@ -0,0 +1,293 @@
++"""Context, freshness, policy and atomic dataset boundaries for JSON evidence."""
++
++from copy import deepcopy
++from dataclasses import asdict, replace
++import hashlib
++import json
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++from model_distillation import Task, TeacherResponse
++from model_distillation.bound import (
++    BoundPolicy, accept_batch, build_bound_preference_pair, canonical_json,
++    create_verification_request, policy_from_record, read_json,
++)
++
++
++def wire_hash(value):
++    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"),
++                         ensure_ascii=False, allow_nan=False).encode("utf-8")
++    return hashlib.sha256(encoded).hexdigest()
++
++
++def fixture_evidence(request, **updates):
++    """Authored unsigned fixture, not evidence of a verifier execution."""
++    result = {
++        "schema": "verification-evidence/v1", "request_id": request["request_id"],
++        "request_sha256": wire_hash(request), "task_sha256": wire_hash(request["task"]),
++        "candidate_sha256": hashlib.sha256(request["candidate"].encode("utf-8")).hexdigest(),
++        "reference_sha256": (None if request["reference"] is None else
++                             hashlib.sha256(request["reference"].encode("utf-8")).hexdigest()),
++        "checker": request["checker"], "configuration_sha256": wire_hash(request["configuration"]),
++        "completed_at": 1040, "accepted": True, "reason": "matched expected answer",
++    }
++    return {**result, **updates}
++
++
++class BoundTests(unittest.TestCase):
++    def setUp(self):
++        self.task = Task("math-é", "math", "¿Cuánto es 2+2?", 1, "4")
++        self.chosen = TeacherResponse("math-é", "teacher-a", " 4\n", "MIT", True)
++        self.rejected = TeacherResponse("math-é", "teacher-b", "5", "MIT", True)
++        self.policy = BoundPolicy(max_age_seconds=20, max_request_lifetime_seconds=100)
++        self.request = create_verification_request(
++            self.task, self.chosen, request_id="request-é", issued_at=1000, expires_at=1100,
++            normalization="strip",
++        )
++        self.evidence = fixture_evidence(self.request)
++
++    def build(self, **changes):
++        args = {"task": self.task, "chosen": self.chosen, "rejected": self.rejected,
++                "request": self.request, "evidence": self.evidence,
++                "policy": self.policy, "now": 1050}
++        return build_bound_preference_pair(**{**args, **changes})
++
++    def example(self):
++        return {"task": asdict(self.task), "chosen": asdict(self.chosen),
++                "rejected": asdict(self.rejected), "request": deepcopy(self.request),
++                "evidence": deepcopy(self.evidence)}
++
++    def test_accepted_pair_preserves_exact_context_lineage(self):
++        pair = self.build()
++        self.assertEqual(pair["schema"], "bound-preference/v1")
++        self.assertEqual(pair["chosen"], " 4\n")
++        self.assertEqual(pair["request_sha256"], wire_hash(self.request))
++        self.assertEqual(pair["evidence_sha256"], wire_hash(self.evidence))
++        self.assertEqual(pair["task_sha256"], wire_hash(self.request["task"]))
++        self.assertEqual((pair["verified_at"], pair["accepted_at"]), (1040, 1050))
++        self.assertIs(type(self.request["task"]["difficulty"]), float)
++
++    def test_canonical_unicode_and_numeric_representation_are_explicit(self):
++        self.assertEqual(canonical_json({"é": [1.0, True, None]}), '{"é":[1.0,true,null]}')
++        self.assertNotEqual(wire_hash({"x": 1}), wire_hash({"x": 1.0}))
++        changed = deepcopy(self.request)
++        changed["task"]["difficulty"] = 1
++        with self.assertRaises(ValueError):
++            self.build(request=changed, evidence=fixture_evidence(changed))
++
++    def test_same_id_changed_task_fields_fail_even_with_consistent_new_proof(self):
++        for field, value in (("prompt", "Different question"), ("domain", "other"),
++                             ("difficulty", 2.0), ("expected_answer", " 4")):
++            changed = deepcopy(self.request)
++            changed["task"][field] = value
++            if field == "expected_answer":
++                changed["reference"] = value
++            with self.subTest(field=field), self.assertRaises(ValueError):
++                self.build(request=changed, evidence=fixture_evidence(changed))
++
++    def test_current_task_and_raw_response_changes_reject_old_proof(self):
++        variants = (
++            {"task": replace(self.task, prompt="4? different task")},
++            {"task": replace(self.task, domain="changed")},
++            {"task": replace(self.task, difficulty=2.0)},
++            {"task": replace(self.task, expected_answer=" 4")},
++            {"chosen": replace(self.chosen, response="4")},
++        )
++        for changes in variants:
++            with self.subTest(changes=changes), self.assertRaises(ValueError):
++                self.build(**changes)
++
++    def test_nonce_checker_and_configuration_changes_reject_old_proof(self):
++        for field, value in (("request_id", "other-nonce"), ("checker", "exact_match/v1"),
++                             ("configuration", {"normalization": "identity"})):
++            changed = deepcopy(self.request)
++            changed[field] = value
++            with self.subTest(field=field), self.assertRaises(ValueError):
++                self.build(request=changed)
++        with self.assertRaises(ValueError):
++            self.build(evidence={**self.evidence, "checker": "exact_match/v1"})
++
++    def test_configuration_must_match_separate_trusted_policy(self):
++        with self.assertRaises(ValueError):
++            self.build(policy=replace(self.policy, normalization="identity"))
++        chosen = replace(self.chosen, response="4")
++        request = create_verification_request(self.task, chosen, request_id="identity-case", issued_at=1000,
++                                              expires_at=1100, normalization="identity")
++        pair = self.build(chosen=chosen, request=request, evidence=fixture_evidence(request),
++                          policy=replace(self.policy, normalization="identity"))
++        self.assertEqual(pair["configuration_sha256"], wire_hash({"normalization": "identity"}))
++
++    def test_every_hash_is_recomputed_and_digest_syntax_is_strict(self):
++        fields = ("request_sha256", "task_sha256", "candidate_sha256", "reference_sha256", "configuration_sha256")
++        for field in fields:
++            for value in ("0" * 64, "F" * 64, "not-a-digest", 1, None):
++                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
++                    self.build(evidence={**self.evidence, field: value})
++
++    def test_only_strict_true_evidence_can_be_accepted(self):
++        for value in (False, 1, "true", None):
++            with self.subTest(value=value), self.assertRaises(ValueError):
++                self.build(evidence={**self.evidence, "accepted": value})
++
++    def test_legacy_and_unknown_schema_or_extra_fields_are_rejected(self):
++        with self.assertRaises(ValueError):
++            self.build(evidence={"accepted": True})
++        for name in ("request", "evidence"):
++            original = getattr(self, name)
++            for changed in ({**original, "extra": "field"}, {**original, "schema": "unknown/v1"}):
++                with self.subTest(name=name), self.assertRaises(ValueError):
++                    self.build(**{name: changed})
++
++    def test_missing_reference_rejects_even_an_accepted_assertion(self):
++        task = replace(self.task, expected_answer=None)
++        request = create_verification_request(task, self.chosen, request_id="no-reference", issued_at=1000,
++                                              expires_at=1100, normalization="strip")
++        with self.assertRaises(ValueError):
++            self.build(task=task, request=request, evidence=fixture_evidence(request))
++
++    def test_teacher_eligibility_and_task_ids_remain_independent_gates(self):
++        for name in ("chosen", "rejected"):
++            response = getattr(self, name)
++            for changed in (replace(response, allowed_for_distillation=False),
++                            replace(response, allowed_for_distillation=1), replace(response, task_id="other")):
++                with self.subTest(name=name, response=changed), self.assertRaises(ValueError):
++                    self.build(**{name: changed})
++
++    def test_freshness_future_expiry_and_lifetime_are_enforced(self):
++        cases = (
++            {"now": 1101}, {"now": 999}, {"evidence": {**self.evidence, "completed_at": 999}},
++            {"evidence": {**self.evidence, "completed_at": 1051}},
++            {"evidence": {**self.evidence, "completed_at": 1029}},
++            {"policy": replace(self.policy, max_request_lifetime_seconds=99)},
++        )
++        for changes in cases:
++            with self.subTest(changes=changes), self.assertRaises(ValueError):
++                self.build(**changes)
++        for instant in (1000, 1100):
++            self.assertEqual(self.build(now=instant, evidence={**self.evidence, "completed_at": instant})["accepted_at"], instant)
++
++    def test_timestamp_coercions_and_bad_policy_fields_are_rejected(self):
++        for value in (True, 1000.0, "1000", -1):
++            with self.subTest(value=value), self.assertRaises(ValueError):
++                self.build(now=value)
++            with self.subTest(value=value), self.assertRaises(ValueError):
++                self.build(evidence={**self.evidence, "completed_at": value})
++            for field in ("issued_at", "expires_at"):
++                changed = deepcopy(self.request)
++                changed[field] = value
++                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
++                    self.build(request=changed)
++        for changes in ({"max_age_seconds": True}, {"max_age_seconds": -1},
++                        {"max_request_lifetime_seconds": 0}, {"expected_checker": "other/v1"}):
++            with self.subTest(changes=changes), self.assertRaises(ValueError):
++                BoundPolicy(**changes)
++
++    def test_invalid_task_types_and_unencodable_strings_fail(self):
++        for changes in ({"difficulty": True}, {"difficulty": float("nan")},
++                        {"difficulty": float("inf")}, {"prompt": 4}, {"domain": "\ud800"}):
++            with self.subTest(changes=changes), self.assertRaises(ValueError):
++                self.build(task=replace(self.task, **changes))
++
++    def test_native_json_guards_and_depth_boundary(self):
++        class CustomString(str):
++            pass
++        for value in ({"x": (1,)}, {1: "bad-key"}, {"x": float("nan")}, {"x": CustomString("x")}):
++            with self.subTest(value=repr(value)), self.assertRaises(ValueError):
++                canonical_json(value)
++        cycle = []
++        cycle.append(cycle)
++        with self.assertRaises(ValueError):
++            canonical_json(cycle)
++        value = "leaf"
++        for _ in range(64):
++            value = [value]
++        canonical_json(value)
++        with self.assertRaises(ValueError):
++            canonical_json([value])
++
++    def test_strict_json_transport_rejects_duplicates_nonfinite_and_surrogates(self):
++        for text in ('{"x":1,"x":2}', '{"x":{"a":1,"a":2}}', '{"x":NaN}',
++                     '{"x":1e999}', '"\\ud800"'):
++            with self.subTest(text=text), self.assertRaises(ValueError):
++                read_json(text)
++
++    def test_request_id_and_request_size_limits(self):
++        for request_id in (" ", "é" * 129, 4):
++            with self.subTest(request_id=request_id), self.assertRaises(ValueError):
++                create_verification_request(self.task, self.chosen, request_id=request_id,
++                                            issued_at=1000, expires_at=1100, normalization="strip")
++        with self.assertRaises(ValueError):
++            create_verification_request(replace(self.task, prompt="x" * 65536), self.chosen,
++                                        request_id="big", issued_at=1000, expires_at=1100, normalization="strip")
++
++    def test_batch_rejects_duplicate_requests_and_validates_every_example(self):
++        example = self.example()
++        saved = deepcopy(example)
++        self.assertEqual(len(accept_batch([example], policy=self.policy, now=1050)), 1)
++        self.assertEqual(example, saved)
++        with self.assertRaises(ValueError):
++            accept_batch([example, deepcopy(example)], policy=self.policy, now=1050)
++        changed = self.example()
++        changed["evidence"]["accepted"] = False
++        with self.assertRaises(ValueError):
++            accept_batch([example, changed], policy=self.policy, now=1050)
++        with self.assertRaises(ValueError):
++            accept_batch([example] * 129, policy=self.policy, now=1050)
++        # This API intentionally does not claim a durable replay registry.
++        self.assertEqual(accept_batch([example], policy=self.policy, now=1050),
++                         accept_batch([example], policy=self.policy, now=1050))
++
++    def test_batch_and_policy_schemas_cannot_smuggle_a_policy(self):
++        changed = self.example()
++        changed["policy"] = {"accepted": True}
++        with self.assertRaises(ValueError):
++            accept_batch([changed], policy=self.policy, now=1050)
++        record = {"schema": "bound-verification-policy/v1", "expected_checker": "exact_match/v2",
++                  "normalization": "strip", "max_age_seconds": 20, "max_request_lifetime_seconds": 100}
++        self.assertEqual(policy_from_record(record), self.policy)
++        with self.assertRaises(ValueError):
++            policy_from_record({**record, "untrusted_extra": True})
++
++    def cli(self, directory, batch, *, output=None, policy=None):
++        source = directory / "batch.json"
++        source.write_text(json.dumps(batch, ensure_ascii=False), encoding="utf-8")
++        policy_file = directory / "policy.json"
++        policy_file.write_text(json.dumps(policy or {"schema": "bound-verification-policy/v1",
++            "expected_checker": "exact_match/v2", "normalization": "strip",
++            "max_age_seconds": 20, "max_request_lifetime_seconds": 100}), encoding="utf-8")
++        return subprocess.run([sys.executable, "-B", "-m", "model_distillation.bound", "--input", str(source),
++                               "--policy", str(policy_file), "--output", str(output or directory / "pairs.jsonl"),
++                               "--now", "1050"], capture_output=True, text=True, check=False)
++
++    def test_cli_writes_bound_jsonl_and_refuses_overwrite_without_temp_residue(self):
++        batch = {"schema": "bound-preference-batch/v1", "examples": [self.example()]}
++        with tempfile.TemporaryDirectory(prefix="bound-consumer-test-") as temporary:
++            directory = Path(temporary)
++            first = self.cli(directory, batch)
++            self.assertEqual(first.returncode, 0, first.stderr)
++            output = directory / "pairs.jsonl"
++            saved = output.read_bytes()
++            self.assertEqual(json.loads(saved)["schema"], "bound-preference/v1")
++            second = self.cli(directory, batch)
++            self.assertEqual(second.returncode, 2)
++            self.assertEqual(output.read_bytes(), saved)
++            self.assertFalse(list(directory.glob(".bound-preference-*.tmp")))
++
++    def test_cli_is_all_or_nothing_and_rejects_policy_inside_untrusted_input(self):
++        changed = self.example()
++        changed["evidence"]["accepted"] = False
++        with tempfile.TemporaryDirectory(prefix="bound-consumer-test-") as temporary:
++            directory = Path(temporary)
++            for batch in ({"schema": "bound-preference-batch/v1", "examples": [self.example(), changed]},
++                          {"schema": "bound-preference-batch/v1", "examples": [self.example()], "policy": {}}):
++                result = self.cli(directory, batch)
++                self.assertEqual(result.returncode, 2)
++                self.assertFalse((directory / "pairs.jsonl").exists())
++                self.assertFalse(list(directory.glob(".bound-preference-*.tmp")))
++
++
++if __name__ == "__main__":
++    unittest.main()
