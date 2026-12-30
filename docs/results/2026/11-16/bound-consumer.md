@@ -63,8 +63,8 @@ These source checks made no dependency change, installation, wheel build,
 migration, provider operation, publication or existing-composition update.
 Storage Guard withheld build/install acceptance at that stage. A later explicit
 task exception permitted offline wheel/fresh-install checks; the canonical
-[Lab report](../../../../../lab/docs/results/2026/11-16/rl-installed-acceptance.md)
-and [receipt](../../../../../lab/docs/results/2026/11-16/rl-installed-acceptance-v1.json)
+Lab report (local Lab record `docs/results/2026/11-16/rl-installed-acceptance.md`)
+and receipt (local Lab record `docs/results/2026/11-16/rl-installed-acceptance-v1.json`)
 record 25 installed consumer tests and an actual JSON handoff from a separately
 installed producer. The consumer retained its declared old three-module runtime;
 the producer used the new five-module runtime. Staged --no-deps local wheels do

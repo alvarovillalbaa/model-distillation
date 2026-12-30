@@ -48,8 +48,8 @@ candidate also passed offline wheel/fresh-install acceptance under the approved
 task-scoped storage exception: 25 installed consumer tests plus native/CLI
 checks, using only its declared old three-module runtime. An actual JSON handoff
 from the separately installed five-module producer succeeded. The canonical
-[Lab report](../../../lab/docs/results/2026/11-16/rl-installed-acceptance.md)
-and [receipt](../../../lab/docs/results/2026/11-16/rl-installed-acceptance-v1.json)
+Lab report (local Lab record `docs/results/2026/11-16/rl-installed-acceptance.md`)
+and receipt (local Lab record `docs/results/2026/11-16/rl-installed-acceptance-v1.json`)
 record five staged wheels, four fresh environments and 122 installed tests in
 total. No normal Git-URL dependency resolution, publication or composition-pin
 update is established; consumer policy and unsigned-evidence limits remain.

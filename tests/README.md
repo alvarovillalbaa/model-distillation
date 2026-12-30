@@ -41,7 +41,7 @@ The bound tests also keep a valid positive verdict and change its diagnostic
 to a failure, a missing-reference reason, or a noncanonical string. The Lab
 integration makes the same change to genuine verifier evidence at the end of
 a lineage batch and checks that the CLI publishes no rows.
-[Diagnostic handoff](../../lab/docs/results/2026/11-20/verification-diagnostic-handoffs.md)
+Diagnostic handoff (local Lab record `docs/results/2026/11-20/verification-diagnostic-handoffs.md`)
 
 `test_lineage.py` covers both teacher roles, raw transport pins, model
 revision and license drift, strict eligibility and time bounds, and
@@ -55,10 +55,10 @@ permitted teachers. Normalization-equivalent but byte-distinct text
 exercises the raw comparison. The lineage test uses distinct pinned
 emissions with identical text. Lab exercises the batch CLI with a late
 invalid row and real verifier evidence.
-[Mixed-batch replay](../../lab/docs/results/2026/11-20/preference-pair-distinctness.md)
+Mixed-batch replay (local Lab record `docs/results/2026/11-20/preference-pair-distinctness.md`)
 
 The contrast policy tests cover `strip`, Unicode edge whitespace,
 `identity`, and trusted-configuration binding. A late matching rejected
 answer blocks the entire batch. Lab follows genuine verifier evidence
 through both policy choices and compares DPO checkpoint replay for valid
-pairs. [Contrast policy verification](../../lab/docs/results/2026/11-21/exact-match-contrast.md)
+pairs. Contrast policy verification (local Lab record `docs/results/2026/11-21/exact-match-contrast.md`)

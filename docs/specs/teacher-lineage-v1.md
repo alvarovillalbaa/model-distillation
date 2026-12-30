@@ -85,4 +85,4 @@ answer against the same trusted reference and normalization. With
 `DecimalToleranceContrastPolicy`, both answers must be valid decimals and
 only the chosen answer can be inside the trusted tolerance.
 [Exact-match contrast](../references/bound-verification.md#require-an-exact-match-contrast) · [Decimal contrast](../references/bound-verification.md#require-a-decimal-tolerance-contrast)
-[Worked Lab handoff](../../../lab/experiments/teacher_lineage/README.md)
+Worked Lab handoff (local Lab record `experiments/teacher_lineage/README.md`)

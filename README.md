@@ -1,6 +1,10 @@
 # model-distillation
 
-Last updated: 2026-11-21
+<!-- project-family:start -->
+> **Project family:** [AI Research Lab](https://github.com/alvarovillalbaa#ai-research-lab) · **Area:** Distillation
+<!-- project-family:end -->
+
+Last updated: 2026-12-30
 
 Construct verifier-gated preference data from explicitly permitted teacher responses.
 
@@ -8,6 +12,8 @@ Construct verifier-gated preference data from explicitly permitted teacher respo
 explicit pinned verification-runtime dependency. The
 [0.1 installed receipt](docs/results/2026/11-10/installed-package.json) is
 historical; acceptance for this extraction is recorded separately in Lab.
+
+[2027 implementation plan and acceptance tests](docs/roadmap/2027.md)
 
 An additive local source candidate now provides strict, full-context JSON
 verification acceptance through model_distillation.bound. It binds task
@@ -18,8 +24,8 @@ examples before publishing a new JSONL file. Read the
 wire schema, separate caller-trusted policy and unsigned-evidence limits.
 The original local candidate passed an offline wheel build, fresh isolated
 native/console checks and 25 installed tests. The canonical
-[Lab acceptance report](../lab/docs/results/2026/11-16/rl-installed-acceptance.md)
-and [receipt](../lab/docs/results/2026/11-16/rl-installed-acceptance-v1.json)
+Lab acceptance report (local Lab record `docs/results/2026/11-16/rl-installed-acceptance.md`)
+and receipt (local Lab record `docs/results/2026/11-16/rl-installed-acceptance-v1.json`)
 record five wheels, four fresh environments and 122 installed tests in total.
 The consumer retains only its declared old three-module runtime while accepting
 JSON evidence from the separately installed five-module producer. Wheels were
@@ -30,7 +36,7 @@ composition-pin update.
 The original bound consumer's additions are retained as a source patch against
 the Model Distillation base in the study lock. Lab verifies the resulting
 package bytes before replaying the original producer and consumer handoff.
-[Retained consumer source patch](docs/sources/verification-binding-v1.patch)
+[Retained consumer source patch](docs/provenance/verification-binding-v1.patch)
 
 Use the [teacher lineage profile](docs/specs/teacher-lineage-v1.md) when an
 accepted pair must retain teacher revisions and emission identities for
@@ -62,7 +68,7 @@ the relationship between a verified answer and a training preference.
 [Tests](tests/README.md) cover this boundary using the real verifier library.
 The pair builders require distinct response bytes. The full-context
 CLI validates this for every row before publishing a batch.
-[Current mixed-batch and installed checks](../lab/docs/results/2026/11-20/preference-pair-distinctness.md)
+Current mixed-batch and installed checks (local Lab record `docs/results/2026/11-20/preference-pair-distinctness.md`)
 
 Task/response records, teacher eligibility, verification-result binding and
 preference-pair construction. Objective answer checking belongs to
@@ -76,7 +82,7 @@ Outside this component: Teacher inference, a training engine, a general evaluati
 
 Use independently, or register a pinned version in [Lab](https://github.com/alvarovillalbaa/lab). A dependency on Lab is never required. Libraries connect through declared dependencies or explicit artifact/job interfaces.
 
-[Specification and next work](docs/specs/README.md) · [Extraction provenance](docs/sources/lab-provenance.json)
+[Specification and next work](docs/specs/README.md) · [Extraction provenance](docs/provenance/lab-provenance.json)
 
 MIT applies to the code and authored documentation in this repository. External datasets, model weights, provider services, and third-party projects retain their own terms.
 
@@ -88,3 +94,5 @@ the task ID, original chosen-response bytes and expected-reference bytes.
 It does not independently authenticate the verifier or establish its correctness.
 This describes the historical helper. New full-context dataset entry must use
 the bound API/CLI explicitly; legacy results cannot enter that path.
+
+[References](REFERENCES.md) · [Sources](SOURCES.md) · [Evidence limits](GAPS.md)

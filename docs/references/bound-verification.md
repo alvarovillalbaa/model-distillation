@@ -42,7 +42,7 @@ policy = BoundPolicy(expected_checker="exact_match/v2", normalization="strip",
 
 The [synthetic request example](../../examples/bound_request.py) writes a request
 to stdout without claiming that verification or preference acceptance occurred.
-The [producer contract](../../../verification-runtime/docs/references/bound-verification-v1.md)
+The [producer contract](https://github.com/alvarovillalbaa/verification-runtime/blob/main/docs/references/bound-verification-v1.md)
 in verification-runtime owns exact_match/v2 execution. Its
 configuration actually selects strip or identity comparison; a configuration
 label alone does not change legacy exact_match/v1 behavior.
@@ -166,7 +166,7 @@ An in-band answer, malformed decimal or unauthorized teacher fails the
 batch. Keep the selected policy and original evidence with the dataset for
 replay. For lineage JSONL, also keep the selected examples and pins for the
 teacher registry and emission ledger.
-[Worked numeric contrast](theory.md#why-both-numeric-answers-need-verification) · [Producer wire contract](../../../verification-runtime/docs/references/bound-verification-v1.md#decimal-tolerance)
+[Worked numeric contrast](theory.md#why-both-numeric-answers-need-verification) · [Producer wire contract](https://github.com/alvarovillalbaa/verification-runtime/blob/main/docs/references/bound-verification-v1.md#decimal-tolerance)
 
 ### Freshness for all policies
 
@@ -230,7 +230,7 @@ export. It replays acceptance under the supplied policy and clock, then
 checks the received UTF-8 JSONL bytes against every canonical row in order,
 including its final LF. It returns the reconstructed rows after the whole
 export matches. The caller decides which batch and verification context to
-use. [Worked training handoff](../../../lab/docs/results/2026/11-25/bound-preference-export-replay.md)
+use. Worked training handoff (local Lab record `docs/results/2026/11-25/bound-preference-export-replay.md`)
 
 ## Proof limits and legacy behavior
 
@@ -246,8 +246,8 @@ external durable registry for cross-batch replay policy.
 Focused source checks use the existing pinned runtime, with no dependency
 changes. Separate offline wheel/fresh-install acceptance subsequently passed
 under the approved task-scoped storage exception. The canonical
-[Lab report](../../../lab/docs/results/2026/11-16/rl-installed-acceptance.md)
-and [receipt](../../../lab/docs/results/2026/11-16/rl-installed-acceptance-v1.json)
+Lab report (local Lab record `docs/results/2026/11-16/rl-installed-acceptance.md`)
+and receipt (local Lab record `docs/results/2026/11-16/rl-installed-acceptance-v1.json`)
 verify the consumer with its declared old three-module runtime accepting actual
 JSON evidence from a separately installed five-module producer. That staged
 --no-deps path does not prove normal Git-URL resolution, publication or an

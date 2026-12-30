@@ -64,7 +64,7 @@ different bytes, so the distinctness check allows them. Chosen-answer
 verification supplies no label about the quality of the rejected response.
 A downstream tokenizer may collapse byte-distinct strings to the same
 token sequence. Model Posttraining checks the final encoded pair separately.
-[Loss and gradient for an identical pair](../../../model-posttraining/docs/references/theory.md#identical-token-sequences-provide-no-preference-gradient)
+[Loss and gradient for an identical pair](https://github.com/alvarovillalbaa/model-posttraining/blob/main/docs/references/theory.md#identical-token-sequences-provide-no-preference-gradient)
 
 ## Check the verdict on the bound answer
 
@@ -80,7 +80,7 @@ A lineage record adds evidence about which teacher emitted the answer.
 The deterministic comparison still applies to the chosen text under the
 pending request's policy. The caller supplies the rejected text and the
 eligibility decisions for both roles.
-[Mixed-batch lineage example](../../../lab/docs/results/2026/11-20/bound-preference-verdict.md)
+Mixed-batch lineage example (local Lab record `docs/results/2026/11-20/bound-preference-verdict.md`)
 
 ## Use an objective contrast for correctness
 
@@ -124,7 +124,7 @@ Case selection matters for replay. The tolerance strings `0.02` and
 configuration identities differ. A DPO checkpoint that includes the
 accepted JSONL record hashes consequently binds the selected verification
 inputs even when tokenized prompts, answers and labels are identical.
-[Policy format](bound-verification.md#require-a-decimal-tolerance-contrast) · [Lab test](../../../lab/tests/integration/test_decimal_preference_handoff.py)
+[Policy format](bound-verification.md#require-a-decimal-tolerance-contrast) · Lab test (local Lab record `tests/integration/test_decimal_preference_handoff.py`)
 
 ## A verifier diagnostic belongs to the result
 
@@ -143,7 +143,7 @@ each outcome before passing a scoreable marker to Open Evals. A replay test
 can change the diagnostic alone and supply the altered file's actual digest.
 Rejection then checks the meaning of the receipt after its bytes have been
 identified.
-[Verifier wire contract](../../../verification-runtime/docs/references/bound-verification-v1.md#evidence-verification-evidencev1) · [End-to-end checks](../../../lab/docs/results/2026/11-20/verification-diagnostic-handoffs.md)
+[Verifier wire contract](https://github.com/alvarovillalbaa/verification-runtime/blob/main/docs/references/bound-verification-v1.md#evidence-verification-evidencev1) · End-to-end checks (local Lab record `docs/results/2026/11-20/verification-diagnostic-handoffs.md`)
 
 ## From a fixture to a research claim
 
@@ -186,7 +186,7 @@ Changing only the chosen teacher's revision preserves the tokens and
 DPO loss terms. It changes the accepted JSONL line and thus the dataset
 identity carried into the checkpoint. The checkpoint still refers to a
 particular experiment, so a strict resume requires its original lineage.
-[Lab worked comparison](../../../lab/experiments/teacher_lineage/README.md)
+Lab worked comparison (local Lab record `experiments/teacher_lineage/README.md`)
 
 ### Bind the task before normalizing difficulty
 
@@ -203,7 +203,7 @@ Both `2**53` and `2**53 + 2` remain usable. For raw JSON, the consumer
 also checks nonzero literals that would decode to zero before comparing
 the pending request. These cases show how two consistent hashes can
 still bind the wrong input if information disappears before hashing.
-[Producer and lineage regression](../../../lab/docs/results/2026/11-21/bound-task-numeric-identity.md)
+Producer and lineage regression (local Lab record `docs/results/2026/11-21/bound-task-numeric-identity.md`)
 
 ## Verifying again keeps the same comparison
 
@@ -218,7 +218,7 @@ the weight. Reversing the same two emission IDs can also present both
 directions of a preference for the same observations. The lineage batch
 allows each unordered pair of event IDs once. It can still compare
 `e1` with a different rejected emission, such as `e3`.
-[Lineage contract](../specs/teacher-lineage-v1.md) · [Verifier and trainer handoff](../../../lab/docs/results/2026/11-20/lineage-emission-comparisons.md)
+[Lineage contract](../specs/teacher-lineage-v1.md) · Verifier and trainer handoff (local Lab record `docs/results/2026/11-20/lineage-emission-comparisons.md`)
 
 ## Replay the selection before using the export
 
@@ -236,7 +236,7 @@ catches a changed event hash under a freshly computed file digest. Once
 the export matches, hashing each complete line carries its evidence into
 the DPO dataset identity and checkpoint. Selecting a different valid
 verification changes the experiment inputs, even when it changes no gradient.
-[Lab replay and fault controls](../../../lab/docs/results/2026/11-21/teacher-lineage-export-replay.md)
+Lab replay and fault controls (local Lab record `docs/results/2026/11-21/teacher-lineage-export-replay.md`)
 
 The same reasoning applies to a bound batch without emission records.
 Suppose request `r1` is checked at second 101 and accepted at second 102.
@@ -246,4 +246,4 @@ selects second 101 must check the completion time as well as the request
 digest. Replaying acceptance proves that an export follows from its inputs.
 Comparing the replayed context with the protocol proves that the training
 run selected the intended inputs.
-[Worked bound-export replay](../../../lab/docs/results/2026/11-25/bound-preference-export-replay.md)
+Worked bound-export replay (local Lab record `docs/results/2026/11-25/bound-preference-export-replay.md`)
